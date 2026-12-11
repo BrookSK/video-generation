@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from avatar_api.assets import Composition, asset_dir
+from avatar_api.config import Settings
 from avatar_api.errors import ApiError
 from avatar_api.models import (
     AssetPrepareTask,
@@ -37,6 +38,7 @@ from avatar_api.models import (
     VideoJob,
     WorkerHeartbeat,
 )
+from avatar_api.recipes import panel_calibration_recipe
 from avatar_api.storage import resolve_path, save_stream
 from avatar_api.uploads import validate_image
 
@@ -145,6 +147,8 @@ def create_video_job(
     requester: JobRequester,
     payload: NewVideoJob,
     idempotency_key: str | None = None,
+    *,
+    panel_settings: Settings | None = None,
 ) -> VideoJob:
     """Valida, grava o job com snapshot e faz commit; devolve o job já persistido.
 
@@ -156,7 +160,16 @@ def create_video_job(
         if existing is not None:
             return _replay(existing, hash_)
 
-    recipe = _current_recipe(session)
+    recipe = None
+    if panel_settings is not None and requester.origin == "panel" and requester.user_id is not None:
+        recipe = panel_calibration_recipe(session, panel_settings, requester.user_id, lock=True)
+        if recipe is None and panel_settings.dev_calibration_enabled and idempotency_key:
+            # A concurrent request may have consumed the only calibration slot.
+            existing = _find_by_idempotency_key(session, requester, idempotency_key)
+            if existing is not None:
+                return _replay(existing, hash_)
+    if recipe is None:
+        recipe = _current_recipe(session)
     avatar = _available_avatar(session, payload.avatar_id)
     scene = _available_scene(session, payload.scene_id)
     script = _valid_script(payload.script_text, recipe)
@@ -343,7 +356,12 @@ def last_video_worker_heartbeat(session: Session) -> datetime | None:
 
 
 def claim_next(
-    session: Session, worker_id: str, kinds: list[QueueKind], lease_seconds: int
+    session: Session,
+    worker_id: str,
+    kinds: list[QueueKind],
+    lease_seconds: int,
+    *,
+    job_id: uuid.UUID | None = None,
 ) -> Claim | None:
     """Reivindica o item queued mais antigo do primeiro tipo, na ordem de `kinds`, que tiver um.
 
@@ -355,12 +373,11 @@ def claim_next(
         _record_video_worker(session, worker_id)
     for kind in dict.fromkeys(kinds):
         model = QUEUE_MODELS[kind]
+        queued = select(model).where(model.status == "queued")
+        if kind == "video" and job_id is not None:
+            queued = queued.where(model.id == job_id)
         item = session.scalar(
-            select(model)
-            .where(model.status == "queued")
-            .order_by(model.created_at, model.id)
-            .limit(1)
-            .with_for_update(skip_locked=True)
+            queued.order_by(model.created_at, model.id).limit(1).with_for_update(skip_locked=True)
         )
         if item is None:
             continue
