@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import logging
 import math
+import os
 import shlex
 import wave
 from collections.abc import Callable, Mapping
@@ -39,7 +41,9 @@ from avatar_worker.pilot import (
 )
 from avatar_worker.process import ProcessFailure, run_process
 from avatar_worker.recipe import QWEN_ENGINE, RecipeError, recipe_from_mapping
+from avatar_worker.render_progress import observe_render, oom_kill_count
 
+LOG = logging.getLogger(__name__)
 MANIFEST_PATH = Path(__file__).resolve().parents[4] / "docs/models/MODEL_MANIFEST.json"
 
 
@@ -124,11 +128,17 @@ def _stage_result(
 ) -> dict:
     request_path, result_path = work / f"{name}_request.json", work / f"{name}_result.json"
     request_path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+    env = None
+    if name == "render":
+        path = work / "render.progress"
+        check = observe_render(path, check)
+        env = {**os.environ, "ESTUDIOIA_RENDER_PROGRESS": str(path)}
     run_process(
         [str(python), str(script), str(request_path), str(result_path)],
         check,
         work / f"{name}.log",
         cwd=work,
+        env=env,
     )
     try:
         result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -305,6 +315,7 @@ def generate_video(
             json.dumps(attempt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
+    render_oom_before = None
     with StageMeter(shlex.split(DEFAULT_VRAM_COMMAND), VRAM_INTERVAL_S) as meter:
 
         @contextmanager
@@ -370,6 +381,7 @@ def generate_video(
                     stages["tts"]["runtime_peak_vram_mb"] = peak
                 attempt["files"]["audio.wav"] = file_sha256(files["audio.wav"], check)
             with stage("render"):
+                render_oom_before = oom_kill_count()
                 rendered = _stage_result(
                     runtime.avatar_python,
                     runtime.avatar_script,
@@ -436,6 +448,18 @@ def generate_video(
             if isinstance(cause, GenerationFailure):
                 raise cause from None
             if isinstance(cause, ProcessFailure):
+                LOG.warning(
+                    "Video subprocess failed stage=%s returncode=%s", exc.stage, cause.returncode
+                )
+                if exc.stage == "render" and render_oom_before is not None:
+                    after = oom_kill_count()
+                    if after is not None and after > render_oom_before:
+                        LOG.warning(
+                            "InfiniteTalk render cgroup_oom_kills=%d", after - render_oom_before
+                        )
+                        raise GenerationFailure(
+                            "OUT_OF_MEMORY", "O renderizador atingiu o limite de RAM do worker."
+                        ) from exc
                 if "out of memory" in cause.diagnostic.lower():
                     raise GenerationFailure(
                         "OUT_OF_MEMORY", "A GPU não tem memória para esta geração."

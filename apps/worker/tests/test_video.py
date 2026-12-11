@@ -278,3 +278,24 @@ def test_chatterbox_recipe_keeps_its_runtime_without_sampler(video_case, tmp_pat
     assert request["engine"] == "chatterbox-multilingual"
     assert "sampler" not in request
     assert "transcript" not in request["voice"]
+
+
+def test_render_reports_container_ram_exhaustion_without_leaking_diagnostics(
+    video_case, monkeypatch, caplog
+):
+    real_run = video.run_process
+    oom_counts = iter([0, 1])
+    monkeypatch.setattr(video, "oom_kill_count", lambda: next(oom_counts))
+
+    def fail_render(argv, check, log_path, **kwargs):
+        if log_path.name == "render.log":
+            raise video.ProcessFailure(1, "conteúdo privado da entrada")
+        return real_run(argv, check, log_path, **kwargs)
+
+    monkeypatch.setattr(video, "run_process", fail_render)
+    with pytest.raises(GenerationFailure) as failure:
+        generate(video_case)
+    assert failure.value.code == "OUT_OF_MEMORY"
+    assert "RAM" in failure.value.message
+    assert "cgroup_oom_kills=1" in caplog.text
+    assert "conteúdo privado" not in caplog.text
