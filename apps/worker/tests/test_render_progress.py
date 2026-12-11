@@ -1,6 +1,8 @@
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 from avatar_worker import render_progress
 
 
@@ -21,3 +23,16 @@ def test_report_only_known_progress_once(tmp_path, caplog, monkeypatch):
         "InfiniteTalk progress=weights_1_of_8",
         "InfiniteTalk progress=first_frames_decoded",
     ]
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "reason"),
+    [
+        ("CUDA error: no kernel image is available for execution", "cuda_kernel_arch"),
+        ("No operator found for memory_efficient_attention", "attention_backend"),
+        ("avatar_stage: generate_infinitetalk.py saiu com código -9", "renderer_sigkill"),
+        ("texto privado", "unclassified"),
+    ],
+)
+def test_failure_reason_reports_only_the_classification(diagnostic, reason):
+    assert render_progress.failure_reason(diagnostic) == reason

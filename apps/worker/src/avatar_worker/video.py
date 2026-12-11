@@ -41,7 +41,7 @@ from avatar_worker.pilot import (
 )
 from avatar_worker.process import ProcessFailure, run_process
 from avatar_worker.recipe import QWEN_ENGINE, RecipeError, recipe_from_mapping
-from avatar_worker.render_progress import observe_render, oom_kill_count
+from avatar_worker.render_progress import failure_reason, observe_render, oom_kill_count
 
 LOG = logging.getLogger(__name__)
 MANIFEST_PATH = Path(__file__).resolve().parents[4] / "docs/models/MODEL_MANIFEST.json"
@@ -449,7 +449,10 @@ def generate_video(
                 raise cause from None
             if isinstance(cause, ProcessFailure):
                 LOG.warning(
-                    "Video subprocess failed stage=%s returncode=%s", exc.stage, cause.returncode
+                    "Video subprocess failed stage=%s returncode=%s reason=%s",
+                    exc.stage,
+                    cause.returncode,
+                    failure_reason(cause.diagnostic),
                 )
                 if exc.stage == "render" and render_oom_before is not None:
                     after = oom_kill_count()

@@ -7,8 +7,30 @@ from collections.abc import Callable
 from pathlib import Path
 
 LOG = logging.getLogger(__name__)
-EVENT = re.compile(r"weights_loading|weights_[1-8]_of_8|weights_loaded|first_frames_decoded")
+EVENT = re.compile(
+    r"weights_loading|weights_[1-8]_of_8|weights_loaded|lora_loading|lora_loaded"
+    r"|inference_started|first_frames_decoded"
+)
 MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
+
+
+def failure_reason(diagnostic: str) -> str:
+    """Classifica sinais conhecidos sem copiar traceback nem entrada para os logs."""
+    text = diagnostic.lower()
+    for reason, markers in (
+        ("cuda_kernel_arch", ("no kernel image", "invalid device function")),
+        ("cuda_oom", ("cuda out of memory", "cuda error: out of memory")),
+        ("cuda_runtime", ("cuda error:", "cublas_status", "cudnn_status")),
+        ("attention_backend", ("no operator found for", "requires flash-attention version")),
+        ("dependency_import", ("importerror:", "modulenotfounderror:")),
+        ("missing_file", ("filenotfounderror:",)),
+        ("invalid_tensor", ("size mismatch", "expected all tensors", "shape mismatch")),
+        ("renderer_sigkill", ("saiu com código -9",)),
+    ):
+        if any(marker in text for marker in markers):
+            return reason
+    return "unclassified"
+
 
 
 def oom_kill_count() -> int | None:
