@@ -63,11 +63,22 @@ class VideoRuntime:
     infinitetalk_dir: Path = DEFAULT_INFINITETALK_DIR
     tts_script: Path = TTS_STAGE
     avatar_script: Path = AVATAR_STAGE
+    dev_calibration_sha256: str = ""
+    dev_calibration_manifest: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "VideoRuntime":
         defaults = cls()
+        calibration_manifest = env.get("DEV_CALIBRATION_MODEL_MANIFEST")
         return cls(
+            dev_calibration_manifest=(
+                Path(calibration_manifest).resolve() if calibration_manifest else None
+            ),
+            dev_calibration_sha256=(
+                env.get("DEV_CALIBRATION_RECIPE_SHA256", "")
+                if env.get("WORKER_ID") == "estudioia-verda-dev"
+                else ""
+            ),
             **{
                 key: Path(env.get(name, str(getattr(defaults, key)))).resolve()
                 for key, name in (
@@ -241,10 +252,21 @@ def generate_video(
     """Nenhuma escolha de modelo/default local substitui a receita persistida do job."""
     check()
     try:
-        manifest = load_manifest(runtime.manifest_path)
+        recipe_spec = payload["recipe_spec"]
+        spec_bytes = json.dumps(recipe_spec, sort_keys=True, separators=(",", ":")).encode()
+        calibration = (
+            isinstance(recipe_spec, dict)
+            and recipe_spec.get("status") == "draft"
+            and "dev_calibration_user_id" in recipe_spec
+            and hashlib.sha256(spec_bytes).hexdigest() == runtime.dev_calibration_sha256
+        )
+        manifest_path = runtime.manifest_path
+        if calibration and runtime.dev_calibration_manifest is not None:
+            manifest_path = runtime.dev_calibration_manifest
+        manifest = load_manifest(manifest_path)
         if check_policy(manifest):
             raise RecipeError(["manifesto recusado"])
-        recipe = recipe_from_mapping(payload["recipe_spec"], manifest, require_frozen=True)
+        recipe = recipe_from_mapping(recipe_spec, manifest, require_frozen=not calibration)
         aspect = payload["aspect_ratio"]
         size = recipe.canvas[aspect]
         # Voz fora da receita é KeyError aqui, antes de qualquer estágio.

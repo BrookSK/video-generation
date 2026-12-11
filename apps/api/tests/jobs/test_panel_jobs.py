@@ -3,6 +3,7 @@ import io
 import json
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 from conftest import lesson_body
@@ -15,6 +16,7 @@ from avatar_api.config import Settings
 from avatar_api.devseed import DevCatalog
 from avatar_api.main import create_app
 from avatar_api.models import RenderRecipe, StoredFile, VideoJob
+from avatar_api.recipes import RecipeLoadError, register_dev_calibration_recipe
 from avatar_api.storage import resolve_path
 
 PASSWORD = "senha-isolada-do-painel"
@@ -311,3 +313,24 @@ def test_historico_avulso_nao_lista_cenas_de_aula(lesson_panel, brand, payload, 
     history = lesson_panel.get("/panel/jobs").json()
 
     assert [entry["id"] for entry in history] == [single.json()["id"]]
+
+
+def test_calibracao_dev_usa_fila_do_painel_uma_vez(panel, payload, settings, session):
+    current = session.scalar(select(RenderRecipe).where(RenderRecipe.is_current))
+    assert current is not None
+    current.is_current = False
+    session.commit()
+    spec = {"name": "calibracao", "status": "draft", "limits": {"max_script_chars": 50}}
+    with pytest.raises(RecipeLoadError, match="desabilitada"):
+        register_dev_calibration_recipe(session, settings, "painel", spec)
+    dev = replace(settings, verda_batch_enabled=True, verda_worker_id="estudioia-verda-dev")
+    recipe = register_dev_calibration_recipe(session, dev, "painel", spec)
+    panel.app.state.settings = dev
+
+    assert panel.get("/panel/generation-config").json()["max_script_chars"] == 50
+    job = create(panel, payload)
+    assert create(panel, payload)["id"] == job["id"]
+    assert session.get(VideoJob, uuid.UUID(job["id"])).recipe_id == recipe.id
+    assert panel.get("/panel/generation-config").json()["max_script_chars"] is None
+    assert panel.post("/panel/jobs", json=payload).status_code == 503
+    assert recipe.is_current is False

@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import sys
 
@@ -11,7 +12,7 @@ from avatar_api.auth import UserCreationError, create_user, set_password
 from avatar_api.config import Settings
 from avatar_api.db import create_db_engine
 from avatar_api.devseed import seed_dev_catalog
-from avatar_api.recipes import RecipeLoadError, load_frozen_recipe
+from avatar_api.recipes import RecipeLoadError, load_frozen_recipe, register_dev_calibration_recipe
 
 
 def _read_password(from_stdin: bool) -> str | None:
@@ -68,8 +69,8 @@ def _users_set_password(args: argparse.Namespace) -> int:
 
 
 def _recipes_load(args: argparse.Namespace) -> int:
-    database_url = Settings.from_env().database_url
-    if not database_url:
+    settings = Settings.from_env()
+    if not settings.database_url:
         print("Erro: defina DATABASE_URL para acessar o banco.", file=sys.stderr)
         return 1
     try:
@@ -77,16 +78,22 @@ def _recipes_load(args: argparse.Namespace) -> int:
     except json.JSONDecodeError as exc:
         print(f"Erro: a entrada padrão não é um JSON válido ({exc}).", file=sys.stderr)
         return 1
-    engine = create_db_engine(database_url)
+    engine = create_db_engine(settings.database_url)
     try:
         with Session(engine, expire_on_commit=False) as db:
-            recipe = load_frozen_recipe(db, spec)
+            if args.calibration_user:
+                recipe = register_dev_calibration_recipe(db, settings, args.calibration_user, spec)
+            else:
+                recipe = load_frozen_recipe(db, spec)
     except RecipeLoadError as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
     finally:
         engine.dispose()
     print(f"{recipe.id} {recipe.name}")
+    if args.calibration_user:
+        spec_bytes = json.dumps(recipe.spec, sort_keys=True, separators=(",", ":")).encode()
+        print(f"SHA-256: {hashlib.sha256(spec_bytes).hexdigest()}")
     return 0
 
 
@@ -137,7 +144,12 @@ def _parser() -> argparse.ArgumentParser:
     load = recipes_commands.add_parser(
         "load", help="Registra como vigente a receita congelada lida da entrada padrão."
     )
-    load.set_defaults(handler=_recipes_load)
+    load.set_defaults(handler=_recipes_load, calibration_user=None)
+    calibration = recipes_commands.add_parser(
+        "calibrate-dev", help="Registra um rascunho para um único teste no painel DEV."
+    )
+    calibration.add_argument("--user", required=True, dest="calibration_user")
+    calibration.set_defaults(handler=_recipes_load)
     seed = commands.add_parser(
         "seed-dev", help="Cria receita, avatar e cenário de desenvolvimento (APP_ENV=development)."
     )

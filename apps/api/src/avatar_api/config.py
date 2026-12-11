@@ -23,6 +23,10 @@ class Settings:
     verda_worker_id: str = ""
     verda_batch_enabled: bool = False
 
+    @property
+    def dev_calibration_enabled(self) -> bool:
+        return self.verda_batch_enabled and self.verda_worker_id == "estudioia-verda-dev"
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
