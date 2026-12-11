@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from avatar_api.db import create_db_engine
 from avatar_api.jobs import _mark_failed
-from avatar_api.models import VerdaBatchDispatch, VideoJob
+from avatar_api.models import RenderRecipe, VerdaBatchDispatch, VideoJob
 from avatar_api.verda import NoRedirect, VerdaError
 
 LOG = logging.getLogger(__name__)
@@ -157,12 +157,14 @@ def reconcile(session: Session, worker: str, provider: Batch, horizon: timedelta
     if video is None:
         return
     launches = row.launches if row and row.video_id == video.id else 0
-    if launches >= MAX_LAUNCHES_PER_VIDEO:
+    recipe = session.get(RenderRecipe, video.recipe_id)
+    max_launches = 1 if "dev_calibration_user_id" in recipe.spec else MAX_LAUNCHES_PER_VIDEO
+    if launches >= max_launches:
         _mark_failed(
             session,
             video,
             "VERDA_BATCH_EXHAUSTED",
-            "O lote Verda não entregou o vídeo após três envios.",
+            f"O lote Verda não entregou o vídeo (limite de envios: {max_launches}).",
         )
         session.commit()
         return

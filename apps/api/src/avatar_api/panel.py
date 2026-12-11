@@ -56,6 +56,7 @@ from avatar_api.models import (
     VerdaBatchDispatch,
     VideoJob,
 )
+from avatar_api.recipes import panel_calibration_recipe
 from avatar_api.storage import resolve_path
 from avatar_api.uploads import validate_audio, validate_image
 
@@ -564,8 +565,12 @@ class GenerationConfigOut(BaseModel):
 
 
 @router.get("/generation-config")
-def generation_config(_: CurrentPanelSession, db: DbSession) -> GenerationConfigOut:
-    recipe = db.scalar(select(RenderRecipe).where(RenderRecipe.is_current))
+def generation_config(
+    identity: CurrentPanelSession, db: DbSession, request: Request
+) -> GenerationConfigOut:
+    recipe = panel_calibration_recipe(db, request.app.state.settings, identity.user_id)
+    if recipe is None:
+        recipe = db.scalar(select(RenderRecipe).where(RenderRecipe.is_current))
     limits = recipe.spec.get("limits", {}) if recipe else {}
     return GenerationConfigOut(
         max_script_chars=recipe.max_script_chars if recipe else None,
@@ -666,6 +671,7 @@ def create_panel_job(
     body: jobs.NewVideoJob,
     identity: CurrentPanelSession,
     db: DbSession,
+    request: Request,
     idempotency_key: IdempotencyKey = None,
 ) -> JobCreatedOut:
     job = jobs.create_video_job(
@@ -673,6 +679,7 @@ def create_panel_job(
         jobs.JobRequester(origin="panel", user_id=identity.user_id),
         body,
         idempotency_key,
+        panel_settings=request.app.state.settings,
     )
     return job_created_out(job, "/panel")
 
