@@ -31,6 +31,28 @@ REPLACEMENTS = (
         b'            report_progress("lora_loaded")\n',
     ),
     (
+        b"            if not os.path.exists(audio_embedding_path):\n"
+        b"                continue\n"
+        b"            full_audio_emb = torch.load(audio_embedding_path)\n"
+        b"            if torch.isnan(full_audio_emb).any():\n"
+        b"                continue\n"
+        b"            if full_audio_emb.shape[0] <= frame_num:\n"
+        b"                continue\n"
+        b"            full_audio_embs.append(full_audio_emb) ",
+        b"            if not os.path.exists(audio_embedding_path):\n"
+        b'                raise FileNotFoundError("InfiniteTalk audio embedding missing")\n'
+        b"            full_audio_emb = torch.load(audio_embedding_path)\n"
+        b"            if not full_audio_emb.shape[0] or not torch.isfinite(full_audio_emb).all():\n"
+        b'                raise ValueError("InfiniteTalk audio embedding invalid")\n'
+        b"            if full_audio_emb.shape[0] <= frame_num:\n"
+        b"                if HUMAN_NUMBER != 1:\n"
+        b'                    raise ValueError("InfiniteTalk multi-speaker audio too short")\n'
+        b"                # Existing clamping extends the final embedding through the clip.\n"
+        b"                # Render one model window and keep only the frames covering the speech.\n"
+        b"                max_frames_num = min(max_frames_num, full_audio_emb.shape[0])\n"
+        b"            full_audio_embs.append(full_audio_emb)",
+    ),
+    (
         b"        # init teacache\n",
         b'        report_progress("inference_started")\n'
         b"        # init teacache\n",
