@@ -43,6 +43,24 @@ def _recipe(*mutations):
     return recipe
 
 
+def test_bounded_acceptance_requires_measured_duration_in_both_formats():
+    recipe = _recipe(_frozen)
+    recipe["pilot"]["mode"] = "bounded_single_run"
+    recipe["pilot"]["evaluation"]["voice"] = "feminina"
+    recipe["pilot"]["approved_max_audio_seconds"] = 2
+    recipe["limits"].update(max_audio_seconds=2, max_script_chars=14)
+    recipe["avatar"]["max_frame_num"] = 50
+    for index, measurement in enumerate(recipe["pilot"]["formats"].values()):
+        measurement.update(
+            audio_seconds=2,
+            job_id=f"test-job-{index}",
+            seconds_per_video_second={"observed": 300},
+        )
+    assert check_recipe(recipe, MANIFEST, require_frozen=True) == []
+    recipe["pilot"]["formats"]["16:9"]["audio_seconds"] = 1.9
+    assert any("duração medida em 16:9" in issue for issue in check_recipe(recipe, MANIFEST))
+
+
 def _write(tmp_path, recipe):
     path = tmp_path / "RECIPE.json"
     path.write_text(json.dumps(recipe), encoding="utf-8")

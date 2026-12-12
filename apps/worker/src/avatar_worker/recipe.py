@@ -428,21 +428,32 @@ def _check_frozen(check: _Checker, raw: dict[str, Any]) -> None:
         check.add("congelada: pilot precisa trazer as medições do piloto")
         return
     formats = check.section(pilot, "formats", "congelada: pilot.formats")
-    for aspect in FORMATS:
-        _check_measurement(check, aspect, formats.get(aspect))
-
+    single_run = pilot.get("mode") == "bounded_single_run"
+    evaluation = _dict(pilot.get("evaluation"))
+    if single_run and evaluation.get("voice") not in VOICES:
+        check.add("congelada: pilot.evaluation.voice precisa indicar a voz aceita")
     max_audio_seconds = _dict(raw.get("limits")).get("max_audio_seconds")
+    for aspect in FORMATS:
+        measurement = formats.get(aspect)
+        _check_measurement(check, aspect, measurement, single_run=single_run)
+        if single_run and isinstance(measurement, dict):
+            measured = measurement.get("audio_seconds")
+            if _is_number(max_audio_seconds) and _is_number(measured) and max_audio_seconds > measured:
+                check.add(f"congelada: limite de áudio maior que a duração medida em {aspect}")
+
     approved = pilot.get("approved_max_audio_seconds")
     if not _is_number(approved) or approved != max_audio_seconds:
         check.add(
             f"congelada: pilot.approved_max_audio_seconds {approved!r} diferente de "
             f"limits.max_audio_seconds {max_audio_seconds!r}"
         )
-    if _dict(pilot.get("evaluation")).get("verdict") != APPROVED_VERDICT:
+    if evaluation.get("verdict") != APPROVED_VERDICT:
         check.add(f"congelada: pilot.evaluation.verdict precisa ser {APPROVED_VERDICT!r}")
 
 
-def _check_measurement(check: _Checker, aspect: str, measurement: Any) -> None:
+def _check_measurement(
+    check: _Checker, aspect: str, measurement: Any, *, single_run: bool
+) -> None:
     label = f"congelada: pilot.formats.{aspect}"
     if not isinstance(measurement, dict):
         check.add(f"{label} sem medições")
@@ -462,7 +473,9 @@ def _check_measurement(check: _Checker, aspect: str, measurement: Any) -> None:
     ratio = check.section(
         measurement, "seconds_per_video_second", f"{label}.seconds_per_video_second"
     )
-    for load in ("cold", "warm"):
+    if single_run:
+        check.text(measurement, "job_id", f"{label}.job_id")
+    for load in (("observed",) if single_run else ("cold", "warm")):
         check.positive(ratio, load, f"{label}.seconds_per_video_second.{load}")
 
 

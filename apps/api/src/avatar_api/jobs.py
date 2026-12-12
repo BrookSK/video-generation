@@ -142,6 +142,15 @@ def _valid_script(script_text: str, recipe: RenderRecipe) -> str:
     return script_text
 
 
+def _validate_recipe_voice(recipe: RenderRecipe, avatar: Avatar) -> None:
+    pilot = recipe.spec.get("pilot")
+    if not isinstance(pilot, dict) or pilot.get("mode") != "bounded_single_run":
+        return
+    evaluation = pilot.get("evaluation")
+    if not isinstance(evaluation, dict) or avatar.voice != evaluation.get("voice"):
+        raise ApiError(422, "AVATAR_VOICE_UNAVAILABLE", "A voz do avatar não está habilitada na receita vigente.", "avatar_id")
+
+
 def create_video_job(
     session: Session,
     requester: JobRequester,
@@ -171,6 +180,7 @@ def create_video_job(
     if recipe is None:
         recipe = _current_recipe(session)
     avatar = _available_avatar(session, payload.avatar_id)
+    _validate_recipe_voice(recipe, avatar)
     scene = _available_scene(session, payload.scene_id)
     script = _valid_script(payload.script_text, recipe)
 

@@ -2,13 +2,14 @@
 
 import fcntl
 import hashlib
+import hmac
 import json
 import logging
 import os
 import threading
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from collections.abc import Mapping
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -30,6 +31,42 @@ def seed_cache(manifest: Path, models: Path) -> None:
             raise ValueError("Model manifest rejected")
         pull(policy, models)
         marker.touch()
+
+
+SHARED_ROUTES = {
+    "estudioia-verda-dev": ("dev", 18000),
+    "estudioia-verda-homolog": ("homolog", 18001),
+    "estudioia-verda-prod": ("prod", 18002),
+}
+
+
+def select_worker_config(
+    env: Mapping[str, str], request: dict, dispatch_id: str, job_id: str,
+) -> Mapping[str, str]:
+    if env.get("VERDA_BATCH_SHARED") != "true":
+        return env
+
+    worker_id = request.get("worker_id")
+    signature = request.get("signature")
+    if not isinstance(worker_id, str) or not isinstance(signature, str):
+        raise ValueError("Missing shared Batch authentication")
+    if worker_id not in SHARED_ROUTES or len(signature) != 64 or not signature.isascii():
+        raise ValueError("Invalid shared Batch authentication")
+
+    name, port = SHARED_ROUTES[worker_id]
+    secrets = Path(env.get("VERDA_BATCH_SECRET_DIR", "/run/verda/estudioia"))
+    tokens = {
+        route: (secrets / f"{route}.token").read_text(encoding="ascii").strip()
+        for route, _ in SHARED_ROUTES.values()
+    }
+    if not all(tokens.values()) or len(set(tokens.values())) != len(tokens):
+        raise ValueError("Shared Batch requires distinct nonempty worker tokens")
+    token = tokens[name]
+    message = f"{worker_id}\n{dispatch_id}\n{job_id}".encode()
+    expected = hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise ValueError("Invalid shared Batch authentication")
+    return {**env, "WORKER_ID": worker_id, "WORKER_TOKEN": token, "API_URL": f"http://127.0.0.1:{port}"}
 
 
 def run_video(env: Mapping[str, str], dispatch_id: str, job_id: str) -> bool:
@@ -96,7 +133,12 @@ class BatchHandler(BaseHTTPRequestHandler):
             self.reply(400, {"dispatch_id": dispatch_id})
             return
         try:
-            completed = run_video(self.server.config, dispatch_id, job_id)
+            config = select_worker_config(self.server.config, request, dispatch_id, job_id)
+        except (OSError, ValueError):
+            self.reply(403, {"dispatch_id": dispatch_id})
+            return
+        try:
+            completed = run_video(config, dispatch_id, job_id)
         except Exception as exc:
             logging.error("Verda batch failed: %s", type(exc).__name__)
             self.reply(500, {"dispatch_id": dispatch_id})

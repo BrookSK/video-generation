@@ -1,5 +1,7 @@
 """Dispatch queued videos to a single-replica Verda Batch Job deployment."""
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -28,7 +30,10 @@ REJECTED = {400, 401, 403, 404, 422, 429}
 
 
 class Batch:
-    def __init__(self, deployment: str, token: str, endpoint: str = TASKS) -> None:
+    def __init__(
+        self, deployment: str, token: str, endpoint: str = TASKS,
+        *, signing_key: str = "", worker_id: str = "",
+    ) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", deployment) or not token:
             raise ValueError("Invalid Verda Batch deployment or token")
         self.endpoint = endpoint.rstrip("/")
@@ -36,6 +41,10 @@ class Batch:
             raise ValueError("Invalid Verda Batch Tasks endpoint")
         self.deployment = deployment
         self.token = token
+        self.signing_key = signing_key
+        self.worker_id = worker_id
+        if bool(signing_key) != bool(worker_id):
+            raise ValueError("Shared Batch requires both a worker ID and a signing key")
         self.opener = urllib.request.build_opener(NoRedirect)
 
     def call(self, method: str, path: str, dispatch_id: UUID, body: dict | None = None):
@@ -61,12 +70,14 @@ class Batch:
             raise VerdaError(None) from None
 
     def submit(self, dispatch: VerdaBatchDispatch) -> None:
-        result = self.call(
-            "POST",
-            f"/{self.deployment}/render",
-            dispatch.dispatch_id,
-            {"dispatch_id": str(dispatch.dispatch_id), "job_id": str(dispatch.video_id)},
-        )
+        job_id, dispatch_id = str(dispatch.video_id), str(dispatch.dispatch_id)
+        body = {"dispatch_id": dispatch_id, "job_id": job_id}
+        if self.signing_key:
+            message = f"{self.worker_id}\n{dispatch_id}\n{job_id}".encode()
+            body["worker_id"] = self.worker_id
+            signing_key = self.signing_key.encode()
+            body["signature"] = hmac.new(signing_key, message, hashlib.sha256).hexdigest()
+        result = self.call("POST", f"/{self.deployment}/render", dispatch.dispatch_id, body)
         if not isinstance(result, dict) or result.get("Id") != str(dispatch.dispatch_id):
             raise VerdaError(None)
 
@@ -219,10 +230,13 @@ def run_once(engine, worker: str, provider: Batch, horizon: timedelta):
 def main():
     logging.basicConfig(level=logging.INFO)
     worker = os.environ["VERDA_WORKER_ID"]
+    shared = os.getenv("VERDA_BATCH_SHARED") == "true"
     provider = Batch(
         os.environ["VERDA_BATCH_DEPLOYMENT"],
         os.environ["VERDA_BATCH_TOKEN"],
         os.getenv("VERDA_BATCH_TASKS_URL", TASKS),
+        signing_key=os.environ["WORKER_TOKEN"] if shared else "",
+        worker_id=worker if shared else "",
     )
     horizon = int(os.environ["VERDA_BATCH_HORIZON_SECONDS"])
     if horizon < 600 or not worker.strip():

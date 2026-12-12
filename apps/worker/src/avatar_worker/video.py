@@ -286,6 +286,13 @@ def generate_video(
         size = recipe.canvas[aspect]
         # Voz fora da receita é KeyError aqui, antes de qualquer estágio.
         recipe.tts.voices[payload["voice"]]
+        pilot = recipe_spec.get("pilot")
+        if (
+            isinstance(pilot, dict)
+            and pilot.get("mode") == "bounded_single_run"
+            and payload["voice"] != pilot["evaluation"]["voice"]
+        ):
+            raise ValueError("voz fora do aceite da receita")
         text = payload["script_text"]
         if (
             not isinstance(text, str)
