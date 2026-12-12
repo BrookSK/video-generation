@@ -57,6 +57,11 @@ def test_bounded_acceptance_requires_measured_duration_in_both_formats():
             seconds_per_video_second={"observed": 300},
         )
     assert check_recipe(recipe, MANIFEST, require_frozen=True) == []
+    recipe["limits"].update(max_audio_seconds=30, max_script_chars=450)
+    recipe["avatar"]["max_frame_num"] = 750
+    assert any("limits.max_audio_seconds 30" in issue for issue in check_recipe(recipe, MANIFEST))
+    recipe["pilot"]["operator_approved_max_audio_seconds"] = 30
+    assert check_recipe(recipe, MANIFEST, require_frozen=True) == []
     recipe["pilot"]["formats"]["16:9"]["audio_seconds"] = 1.9
     assert any("duração medida em 16:9" in issue for issue in check_recipe(recipe, MANIFEST))
 
