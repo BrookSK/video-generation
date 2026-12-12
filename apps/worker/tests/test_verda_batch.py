@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import threading
 from uuid import uuid4
@@ -53,3 +55,29 @@ def test_complete_cache_is_reused_for_the_same_manifest(monkeypatch, tmp_path):
     verda_batch.seed_cache(path, models)
     verda_batch.seed_cache(path, models)
     assert calls == [models]
+
+
+@pytest.mark.parametrize(
+    ("environment", "port"), [("dev", 18000), ("homolog", 18001), ("prod", 18002)]
+)
+def test_shared_batch_routes_only_signed_job_to_its_environment(tmp_path, environment, port):
+    for name in ("dev", "homolog", "prod"):
+        (tmp_path / f"{name}.token").write_text(f"token-{name}")
+    env = {"VERDA_BATCH_SHARED": "true", "VERDA_BATCH_SECRET_DIR": str(tmp_path)}
+    worker = f"estudioia-verda-{environment}"
+    dispatch, job = str(uuid4()), str(uuid4())
+    message = f"{worker}\n{dispatch}\n{job}".encode()
+    signature = hmac.new(f"token-{environment}".encode(), message, hashlib.sha256).hexdigest()
+    request = {"worker_id": worker, "signature": signature}
+    config = verda_batch.select_worker_config(env, request, dispatch, job)
+    assert config["WORKER_ID"] == worker
+    assert config["WORKER_TOKEN"] == f"token-{environment}"
+    assert config["API_URL"] == f"http://127.0.0.1:{port}"
+    with pytest.raises(ValueError, match="authentication"):
+        verda_batch.select_worker_config(env, request, dispatch, str(uuid4()))
+    with pytest.raises(ValueError, match="authentication"):
+        verda_batch.select_worker_config(env, {}, dispatch, job)
+    for name in ("dev", "homolog", "prod"):
+        (tmp_path / f"{name}.token").write_text("shared-token")
+    with pytest.raises(ValueError, match="distinct"):
+        verda_batch.select_worker_config(env, request, dispatch, job)
