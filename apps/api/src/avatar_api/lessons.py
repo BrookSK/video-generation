@@ -26,6 +26,7 @@ from avatar_api.jobs import (
     _current_recipe,
     _replay,
     _valid_script,
+    _validate_recipe_voice,
     _without_nul,
 )
 from avatar_api.models import (
@@ -152,6 +153,7 @@ def create_lesson(
     _valid_scene_count(payload)
     recipe = _current_recipe(session)
     avatar = _available_avatar(session, payload.avatar_id)
+    _validate_recipe_voice(recipe, avatar)
     scene = _available_scene(session, payload.scene_id)
     scripts = [
         _scene_script(item.script_text, position, recipe)
