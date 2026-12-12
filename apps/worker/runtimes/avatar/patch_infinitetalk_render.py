@@ -19,6 +19,23 @@ REPLACEMENTS = (
         b"                load_sharded_weights(self.model, weight_files)\n",
     ),
     (
+        b"            lora_wrapper = WanLoraWrapper(self.model)\n",
+        b'            report_progress("lora_loading")\n'
+        b"            lora_wrapper = WanLoraWrapper(self.model)\n",
+    ),
+    (
+        b"                lora_wrapper.apply_lora(lora_name, lora_scale, "
+        b"param_dtype=self.param_dtype, device=self.device)\n",
+        b"                lora_wrapper.apply_lora(lora_name, lora_scale, "
+        b"param_dtype=self.param_dtype, device=self.device)\n"
+        b'            report_progress("lora_loaded")\n',
+    ),
+    (
+        b"        # init teacache\n",
+        b'        report_progress("inference_started")\n'
+        b"        # init teacache\n",
+    ),
+    (
         b"            if is_first_clip:\n"
         b"                gen_video_list.append(videos)\n",
         b"            if is_first_clip:\n"
