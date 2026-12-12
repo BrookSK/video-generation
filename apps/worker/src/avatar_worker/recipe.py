@@ -433,18 +433,25 @@ def _check_frozen(check: _Checker, raw: dict[str, Any]) -> None:
     if single_run and evaluation.get("voice") not in VOICES:
         check.add("congelada: pilot.evaluation.voice precisa indicar a voz aceita")
     max_audio_seconds = _dict(raw.get("limits")).get("max_audio_seconds")
+    approved = pilot.get("approved_max_audio_seconds")
+    limit_field = "approved_max_audio_seconds"
+    if single_run and "operator_approved_max_audio_seconds" in pilot:
+        limit_field = "operator_approved_max_audio_seconds"
+        check.integer(pilot, limit_field, "congelada: limite autorizado pelo operador")
     for aspect in FORMATS:
         measurement = formats.get(aspect)
         _check_measurement(check, aspect, measurement, single_run=single_run)
         if single_run and isinstance(measurement, dict):
             measured = measurement.get("audio_seconds")
-            if _is_number(max_audio_seconds) and _is_number(measured) and max_audio_seconds > measured:
-                check.add(f"congelada: limite de áudio maior que a duração medida em {aspect}")
+            if _is_number(approved) and _is_number(measured) and approved > measured:
+                check.add(f"congelada: duração aprovada no piloto maior que a duração medida em {aspect}")
 
-    approved = pilot.get("approved_max_audio_seconds")
-    if not _is_number(approved) or approved != max_audio_seconds:
+    if not _is_number(approved) or approved <= 0:
+        check.add("congelada: pilot.approved_max_audio_seconds precisa ser positivo")
+    operational_limit = pilot.get(limit_field)
+    if not _is_number(operational_limit) or operational_limit != max_audio_seconds:
         check.add(
-            f"congelada: pilot.approved_max_audio_seconds {approved!r} diferente de "
+            f"congelada: pilot.{limit_field} {operational_limit!r} diferente de "
             f"limits.max_audio_seconds {max_audio_seconds!r}"
         )
     if evaluation.get("verdict") != APPROVED_VERDICT:
