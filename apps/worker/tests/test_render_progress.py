@@ -36,3 +36,15 @@ def test_report_only_known_progress_once(tmp_path, caplog, monkeypatch):
 )
 def test_failure_reason_reports_only_the_classification(diagnostic, reason):
     assert render_progress.failure_reason(diagnostic) == reason
+
+
+def test_failure_location_does_not_log_input_or_full_path():
+    diagnostic = (
+        '  File "/private/customer/job/multitalk.py", line 245, in generate_infinitetalk\n'
+        '    private_input()\n'
+        'RuntimeError: mensagem privada\n'
+    )
+    assert render_progress.failure_location(diagnostic) == (
+        "RuntimeError@multitalk.py:245:generate_infinitetalk"
+    )
+    assert render_progress.failure_location("mensagem privada") == "-"

@@ -12,6 +12,28 @@ EVENT = re.compile(
     r"|inference_started|first_frames_decoded"
 )
 MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
+TRACE_FRAME = re.compile(
+    r'^\s*File "[^"\r\n]*/([a-zA-Z_][a-zA-Z_0-9]*\.py)", line (\d{1,6}), '
+    r'in ([a-zA-Z_][a-zA-Z_0-9]*|<module>)\s*$',
+    re.MULTILINE,
+)
+TRACE_EXCEPTION = re.compile(
+    r"^(?:[a-zA-Z_][a-zA-Z_0-9]*\.)*"
+    r"(RuntimeError|ValueError|OSError|FileNotFoundError|ImportError|ModuleNotFoundError"
+    r"|AssertionError|AttributeError|KeyError|TypeError|NotImplementedError|OutOfMemoryError):",
+    re.MULTILINE,
+)
+
+
+def failure_location(diagnostic: str) -> str:
+    """Recorta apenas metadados do traceback, sem mensagem, caminho ou expressão."""
+    frames = TRACE_FRAME.findall(diagnostic)
+    exceptions = TRACE_EXCEPTION.findall(diagnostic)
+    if not frames:
+        return "-"
+    filename, line, function = frames[-1]
+    exception = exceptions[-1] if exceptions else "unknown"
+    return f"{exception}@{filename}:{line}:{function}"
 
 
 def failure_reason(diagnostic: str) -> str:
