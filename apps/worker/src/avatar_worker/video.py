@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import logging
 import math
+import os
 import shlex
 import wave
 from collections.abc import Callable, Mapping
@@ -39,7 +41,14 @@ from avatar_worker.pilot import (
 )
 from avatar_worker.process import ProcessFailure, run_process
 from avatar_worker.recipe import QWEN_ENGINE, RecipeError, recipe_from_mapping
+from avatar_worker.render_progress import (
+    failure_location,
+    failure_reason,
+    observe_render,
+    oom_kill_count,
+)
 
+LOG = logging.getLogger(__name__)
 MANIFEST_PATH = Path(__file__).resolve().parents[4] / "docs/models/MODEL_MANIFEST.json"
 
 
@@ -63,11 +72,22 @@ class VideoRuntime:
     infinitetalk_dir: Path = DEFAULT_INFINITETALK_DIR
     tts_script: Path = TTS_STAGE
     avatar_script: Path = AVATAR_STAGE
+    dev_calibration_sha256: str = ""
+    dev_calibration_manifest: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "VideoRuntime":
         defaults = cls()
+        calibration_manifest = env.get("DEV_CALIBRATION_MODEL_MANIFEST")
         return cls(
+            dev_calibration_manifest=(
+                Path(calibration_manifest).resolve() if calibration_manifest else None
+            ),
+            dev_calibration_sha256=(
+                env.get("DEV_CALIBRATION_RECIPE_SHA256", "")
+                if env.get("WORKER_ID") == "estudioia-verda-dev"
+                else ""
+            ),
             **{
                 key: Path(env.get(name, str(getattr(defaults, key)))).resolve()
                 for key, name in (
@@ -113,11 +133,17 @@ def _stage_result(
 ) -> dict:
     request_path, result_path = work / f"{name}_request.json", work / f"{name}_result.json"
     request_path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+    env = None
+    if name == "render":
+        path = work / "render.progress"
+        check = observe_render(path, check)
+        env = {**os.environ, "ESTUDIOIA_RENDER_PROGRESS": str(path)}
     run_process(
         [str(python), str(script), str(request_path), str(result_path)],
         check,
         work / f"{name}.log",
         cwd=work,
+        env=env,
     )
     try:
         result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -241,10 +267,21 @@ def generate_video(
     """Nenhuma escolha de modelo/default local substitui a receita persistida do job."""
     check()
     try:
-        manifest = load_manifest(runtime.manifest_path)
+        recipe_spec = payload["recipe_spec"]
+        spec_bytes = json.dumps(recipe_spec, sort_keys=True, separators=(",", ":")).encode()
+        calibration = (
+            isinstance(recipe_spec, dict)
+            and recipe_spec.get("status") == "draft"
+            and "dev_calibration_user_id" in recipe_spec
+            and hashlib.sha256(spec_bytes).hexdigest() == runtime.dev_calibration_sha256
+        )
+        manifest_path = runtime.manifest_path
+        if calibration and runtime.dev_calibration_manifest is not None:
+            manifest_path = runtime.dev_calibration_manifest
+        manifest = load_manifest(manifest_path)
         if check_policy(manifest):
             raise RecipeError(["manifesto recusado"])
-        recipe = recipe_from_mapping(payload["recipe_spec"], manifest, require_frozen=True)
+        recipe = recipe_from_mapping(recipe_spec, manifest, require_frozen=not calibration)
         aspect = payload["aspect_ratio"]
         size = recipe.canvas[aspect]
         # Voz fora da receita é KeyError aqui, antes de qualquer estágio.
@@ -283,6 +320,7 @@ def generate_video(
             json.dumps(attempt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
+    render_oom_before = None
     with StageMeter(shlex.split(DEFAULT_VRAM_COMMAND), VRAM_INTERVAL_S) as meter:
 
         @contextmanager
@@ -348,6 +386,7 @@ def generate_video(
                     stages["tts"]["runtime_peak_vram_mb"] = peak
                 attempt["files"]["audio.wav"] = file_sha256(files["audio.wav"], check)
             with stage("render"):
+                render_oom_before = oom_kill_count()
                 rendered = _stage_result(
                     runtime.avatar_python,
                     runtime.avatar_script,
@@ -414,6 +453,22 @@ def generate_video(
             if isinstance(cause, GenerationFailure):
                 raise cause from None
             if isinstance(cause, ProcessFailure):
+                LOG.warning(
+                    "Video subprocess failed stage=%s returncode=%s reason=%s location=%s",
+                    exc.stage,
+                    cause.returncode,
+                    failure_reason(cause.diagnostic),
+                    failure_location(cause.diagnostic),
+                )
+                if exc.stage == "render" and render_oom_before is not None:
+                    after = oom_kill_count()
+                    if after is not None and after > render_oom_before:
+                        LOG.warning(
+                            "InfiniteTalk render cgroup_oom_kills=%d", after - render_oom_before
+                        )
+                        raise GenerationFailure(
+                            "OUT_OF_MEMORY", "O renderizador atingiu o limite de RAM do worker."
+                        ) from exc
                 if "out of memory" in cause.diagnostic.lower():
                     raise GenerationFailure(
                         "OUT_OF_MEMORY", "A GPU não tem memória para esta geração."

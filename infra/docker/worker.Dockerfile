@@ -115,6 +115,8 @@ RUN set -- $(.venv/bin/python -c "import json; c = {c['id']: c for c in json.loa
 # no código do commit fixado.
 COPY apps/worker/runtimes/avatar/patch_infinitetalk.py ./runtimes/avatar/
 RUN .venv/bin/python runtimes/avatar/patch_infinitetalk.py /opt/infinitetalk
+COPY apps/worker/runtimes/avatar/patch_infinitetalk_render.py apps/worker/runtimes/avatar/infinitetalk_render.py ./runtimes/avatar/
+RUN .venv/bin/python runtimes/avatar/patch_infinitetalk_render.py /opt/infinitetalk
 
 # Instalação editável: o piloto acha runtimes/ relativo a src/.
 COPY apps/worker ./
